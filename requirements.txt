@@ -1,0 +1,9 @@
+fastapi==0.118.0
+uvicorn==0.54.0
+httpx==0.29.0
+APScheduler==3.11.0
+itsdangerous==2.2.0
+python-multipart==0.0.32
+pywebpush==2.5.0
+cryptography==50.0.1
+tzdata==2025.3

@@ -1,0 +1,57 @@
+# Goodwill Radar: deploy on the VPS with   docker compose up -d --build
+# Private by design: the dashboard is only reachable over your Tailscale network (HTTPS via Tailscale Serve),
+# plus 127.0.0.1:8160 on the VPS itself for SSH tunnels. Nothing is published to the public internet.
+services:
+  ts:
+    image: tailscale/tailscale:latest
+    container_name: goodwill-radar-ts
+    hostname: goodwill-radar
+    restart: unless-stopped
+    environment:
+      - TS_AUTHKEY=${TS_AUTHKEY}
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_USERSPACE=true
+      - TS_SERVE_CONFIG=/config/serve.json
+      - TS_OUTBOUND_HTTP_PROXY_LISTEN=127.0.0.1:1055
+    volumes:
+      - ./data/tailscale:/var/lib/tailscale
+      - ./deploy/serve.json:/config/serve.json:ro
+    ports:
+      - "127.0.0.1:8160:8000"
+
+  web:
+    build: { context: ., dockerfile: deploy/Dockerfile }
+    image: goodwill-radar:latest
+    container_name: goodwill-radar-web
+    restart: unless-stopped
+    network_mode: service:ts
+    depends_on: [ts]
+    env_file: .env
+    environment:
+      - DATA_DIR=/data
+      - TAILNET_PROXY=http://127.0.0.1:1055
+      - TZ=America/Los_Angeles
+    volumes:
+      - ./data/app:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/health',timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  worker:
+    build: { context: ., dockerfile: deploy/Dockerfile }
+    image: goodwill-radar:latest
+    container_name: goodwill-radar-worker
+    restart: unless-stopped
+    network_mode: service:ts
+    depends_on: [web]
+    env_file: .env
+    environment:
+      - DATA_DIR=/data
+      - TAILNET_PROXY=http://127.0.0.1:1055
+      - TZ=America/Los_Angeles
+    command: ["python", "-m", "app.worker"]
+    volumes:
+      - ./data/app:/data
