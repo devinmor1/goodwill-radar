@@ -1,0 +1,53 @@
+# Production compose for Hostinger Docker Manager: prebuilt image from GitHub (ghcr.io), Cloudflare Tunnel for HTTPS.
+# The dashboard has its own password login. No ports are open to the internet (only 127.0.0.1:8160 on the VPS).
+services:
+  web:
+    image: ghcr.io/devinmor1/goodwill-radar:latest
+    container_name: goodwill-radar-web
+    restart: unless-stopped
+    environment: &env
+      - DATA_DIR=/data
+      - TZ=America/Los_Angeles
+      - APP_PASSWORD=${APP_PASSWORD}
+      - SECRET_KEY=${SECRET_KEY}
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}
+      - VAPID_SUBJECT=${VAPID_SUBJECT:-}
+      - OLLAMA_URL=${OLLAMA_URL:-http://100.102.179.108:11434}
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen2.5vl:7b}
+      - SOLDCOMPS_API_KEY=${SOLDCOMPS_API_KEY:-}
+      - DISCOGS_TOKEN=${DISCOGS_TOKEN:-}
+      - EBAY_MI_OAUTH_TOKEN=${EBAY_MI_OAUTH_TOKEN:-}
+      - EXTERNAL_AI_API_KEY=${EXTERNAL_AI_API_KEY:-}
+      - SMTP_HOST=${SMTP_HOST:-smtp.gmail.com}
+      - SMTP_PORT=${SMTP_PORT:-587}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+    volumes:
+      - radar-data:/data
+    ports:
+      - "127.0.0.1:8160:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/health',timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+  worker:
+    image: ghcr.io/devinmor1/goodwill-radar:latest
+    container_name: goodwill-radar-worker
+    restart: unless-stopped
+    command: ["python", "-m", "app.worker"]
+    environment: *env
+    volumes:
+      - radar-data:/data
+    depends_on: [web]
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: goodwill-radar-tunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${TUNNEL_TOKEN}
+    depends_on: [web]
+volumes:
+  radar-data:
