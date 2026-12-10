@@ -501,7 +501,7 @@ async function renderSystem() {
       <div class="stat"><div class="k">SoldComps</div><div class="v">${d.soldcomps.used}/${d.soldcomps.cap}</div><div class="s">lookups ${esc(d.soldcomps.month)}</div></div></div>
     ${paused ? `<div class="banner hot" style="margin:0 0 12px"><b>Paused:</b> ${esc(b.reason)}<button class="btn sm" id="resume">Resume</button></div>` : ""}
     <div class="actions"><button class="btn" id="scan">Scan now</button><button class="btn" id="process">Re-score listings</button>
-      <a class="btn" href="/api/backup">Download backup</a><button class="btn" id="sample-toggle">${state.meta?.sample_mode ? "Hide sample data" : "Show sample data"}</button></div>
+      <a class="btn" href="/api/backup">Download backup</a>${!o.disabled && o.reachable && !o.model_installed ? `<button class="btn good" id="pull-model">Download vision model</button>` : ""}<button class="btn" id="sample-toggle">${state.meta?.sample_mode ? "Hide sample data" : "Show sample data"}</button></div>
     <section class="panel"><div class="kv num"><div class="k">Worker heartbeat</div><div>${esc(d.worker_heartbeat || "never")}</div>
       <div class="k">Last success</div><div>${esc(b.last_success || "never")}</div><div class="k">Queue</div><div>${esc(JSON.stringify(d.queue))}</div>
       <div class="k">Listings</div><div>${d.listings.c} total · ${d.listings.o} open · ${d.listings.s || 0} sample</div>
@@ -514,6 +514,7 @@ async function renderSystem() {
   const bind = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
   bind("resume", async () => { await api("/api/system/resume", { method: "POST" }); toast("Resumed"); renderSystem(); });
   bind("scan", async () => { const r = await api("/api/system/scan-now", { method: "POST", body: { slot: "every_scan" } }); toast(`Queued ${r.enqueued.search} searches + ${r.enqueued.local} local`); });
+  bind("pull-model", async () => { await api("/api/system/pull-model", { method: "POST" }); toast("Downloading on your desktop. Takes a few minutes."); });
   bind("process", async () => { const r = await api("/api/system/process", { method: "POST" }); toast(`Scored ${r.stats.scored}`); });
   bind("sample-toggle", async () => { const on = !state.meta?.sample_mode; await api("/api/system/sample", { method: "POST", body: { on } }); state.meta = { ...(state.meta || {}), sample_mode: on }; toast(on ? "Sample data on" : "Sample data hidden"); renderSystem(); });
 }

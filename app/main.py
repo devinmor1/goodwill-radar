@@ -608,6 +608,10 @@ async def system_op(op: str, request: Request) -> dict[str, Any]:
         return {"ok": True, "stats": pipeline.process_pending(limit=200)}
     if op == "backup":
         return {"ok": True, "file": backup_now()}
+    if op == "pull-model":
+        import threading
+        threading.Thread(target=vision.pull_model, daemon=True).start()
+        return {"ok": True, "started": settings.get("ollama_model")}
     if op == "clear-queue":
         db.ex("UPDATE task_queue SET status='skipped' WHERE status='queued'")
         return {"ok": True}

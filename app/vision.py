@@ -150,3 +150,18 @@ def save_analysis(listing_id: int, res: dict[str, Any], image_hash: str | None) 
            res.get("condition"), db.jdump((res.get("risks") or []) + [f"Missing: {m}" for m in res.get("missing_components") or []]),
            1 if res.get("needs_more_photos") else 0, 1 if res.get("untested_or_parts") else 0,
            res.get("model_used"), image_hash, iso(utcnow())))
+
+
+def pull_model() -> dict[str, Any]:
+    """Ask Ollama on the desktop to download the configured vision model (runs in the background there)."""
+    url = settings.get("ollama_url").rstrip("/") + "/api/pull"
+    proxy = settings.get("ollama_proxy") or None
+    try:
+        with httpx.Client(timeout=httpx.Timeout(20, read=3600), proxy=proxy) as c:
+            with c.stream("POST", url, json={"model": settings.get("ollama_model"), "stream": True}) as r:
+                last = ""
+                for line in r.iter_lines():
+                    last = line
+                return {"ok": r.status_code == 200, "last": last[-200:]}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"{e.__class__.__name__}: {str(e)[:120]}"}
