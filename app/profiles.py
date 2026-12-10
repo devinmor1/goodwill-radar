@@ -186,6 +186,38 @@ DEFAULT_PROFILES: list[dict[str, Any]] = [
                   r"bicycle", r"\bbike\b"],
         "exclude": [r"exercise bike", r"stationary", r"peloton", r"bike rack", r"bike pump", r"kids?'? bike"],
     },
+    {
+        "id": "music-electronics", "name": "Music electronics (synths, samplers, pedals, keys)", "feed": "both",
+        "priority": 4, "group": "music-gear", "cadence": "twice_daily",
+        "searches": ["synthesizer", "drum machine", "sampler", "midi controller", "guitar pedal", "effects pedal",
+                     "audio interface", "keyboard workstation", "groovebox"],
+        "match": [r"synth", r"drum machine", r"sampler", r"\bmpc\b", r"sp[\s\-]?404", r"midi (controller|keyboard)",
+                  r"(guitar|effects?|fuzz|delay|reverb|distortion|overdrive|looper) pedal", r"boss\s?(rc|ds|dd|rv|ge|me|gt)",
+                  r"\b(korg|roland|moog|novation|arturia|elektron|akai|nord|yamaha (dx|motif|mx|montage)|teenage engineering|op-1|"
+                  r"behringer|strymon|electro[\s\-]?harmonix|line 6|kemper|eventide|native instruments)\b", r"audio interface",
+                  r"groovebox", r"workstation keyboard", r"keyboard workstation", r"theremin"],
+        "exclude": [r"computer keyboard", r"typewriter", r"keyboard cover", r"kids?'? keyboard", r"toy", r"\bcasio sa-"],
+    },
+    # ------------------------------------------------------------- broad sweep: anything valuable ending soon
+    {
+        "id": "broad-ending", "name": "Everything ending soon (broad sweep)", "feed": "resale", "priority": 5,
+        "group": "broad", "kind": "sweep", "searches": [], "cadence": "every_scan",
+        "notes": "Pages through ALL auctions sorted by soonest ending; only items that look valuable are kept.",
+    },
+    {
+        "id": "broad-value", "name": "Looks valuable (brand / model keywords)", "feed": "resale", "priority": 5,
+        "group": "broad", "kind": "classifier", "searches": [],
+        "match": [r"\b(apple|macbook|ipad|iphone|airpods|sony|bose|sonos|nintendo|switch oled|playstation|ps5|xbox series|"
+                  r"dyson|kitchenaid|vitamix|le creuset|all-?clad|yeti|herman miller|steelcase|lego|pokemon|"
+                  r"rolex|omega|seiko|tag heuer|cartier|tiffany|louis vuitton|gucci|chanel|coach|hermes|prada|"
+                  r"canon|nikon|fujifilm|leica|hasselblad|gopro|dji|garmin|bang & olufsen|b&o|marantz|mcintosh|"
+                  r"technics|pioneer|denon|onkyo|klipsch|jbl|fender|gibson|martin|taylor|roland|korg|moog|"
+                  r"snap[\s\-]?on|festool|milwaukee|dewalt|makita|fluke|rtx|geforce|radeon|ryzen|threadripper|"
+                  r"intel core i[79]|ddr5|nvme|synology|ubiquiti|cisco|sterling silver|\b14k\b|\b18k\b|gold coin|"
+                  r"silver coin|morgan dollar|first edition|signed|autograph)\b"],
+        "exclude": [r"\bcase only\b", r"\bbox only\b", r"empty box", r"replica", r"inspired", r"costume jewelry",
+                    r"for parts only.*cracked", r"manual only", r"charger only", r"cable only"],
+    },
     # ------------------------------------------------------------- Priority 5: targeted resale categories
     {"id": "tools-pro", "name": "Professional tools", "feed": "resale", "priority": 5, "group": "tools",
      "cadence": "every_scan", "searches": ["snap-on", "matco", "festool", "milwaukee m18", "tool lot"],
@@ -264,6 +296,8 @@ def classify(title: str, is_local: bool, found_by: str | None = None) -> list[di
     for p in profiles():
         if p.get("local_only") and not is_local:
             continue
+        if p.get("kind") == "sweep":
+            continue
         if p.get("kind") == "local_scan":
             if is_local:
                 out.append({"profile_id": p["id"], "feed": "resale", "priority": p["priority"],
@@ -303,7 +337,7 @@ def search_plan(kind: str) -> list[dict[str, Any]]:
     level = order.get(kind, 0)
     plan = []
     for p in profiles():
-        if p.get("kind") in ("classifier", "local_scan") or not p.get("enabled", True):
+        if p.get("kind") in ("classifier", "local_scan", "sweep") or not p.get("enabled", True):
             continue
         cad = order.get(p.get("cadence", "every_scan"), 0)
         if cad <= level:

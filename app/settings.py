@@ -16,7 +16,9 @@ DEFAULTS: dict[str, Any] = {
     "hourly_request_budget": 30,
     "daily_request_budget": 400,
     "page_size": 40,
-    "local_max_pages": 3,                  # San Diego pickup scan: evaluate every listing (usually 1 page)
+    "local_max_pages": 3,
+    "broad_sweep_enabled": True,           # page through everything ending soonest, keep what looks valuable
+    "broad_sweep_pages": 12,               # 12 pages x 40 = the next ~480 auctions to close, each scan                  # San Diego pickup scan: evaluate every listing (usually 1 page)
     "san_diego_seller_ids": [378],         # Goodwill San Diego & Imperial Counties (verified via getSellerByShortName/sandiego)
     "scan_times_pacific": ["08:00", "12:00", "15:30", "17:00"],
     "digest_time_pacific": "20:00",

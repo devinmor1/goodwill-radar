@@ -25,6 +25,10 @@ def enqueue_scan(slot: str = "every_scan") -> dict[str, int]:
     if sellers:
         if enqueue("local", {"page": 1}, priority=0, profile_id="sd-local-all"):
             n_local += 1
+    if settings.get("broad_sweep_enabled"):
+        for page in range(1, int(settings.get("broad_sweep_pages")) + 1):
+            if enqueue("sweep", {"page": page}, priority=2, profile_id="broad-ending"):
+                n_search += 1
     for p in profiles.search_plan(slot):
         if enqueue("search", {"searchText": p["search"]}, priority=p["priority"], profile_id=p["profile_id"]):
             n_search += 1
@@ -69,6 +73,12 @@ def run_one() -> dict[str, Any] | None:
             run.update(new=new, updated=upd, total=total)
             if page * int(settings.get("page_size")) < total and page < int(settings.get("local_max_pages")):
                 enqueue("local", {"page": page + 1}, priority=0, profile_id="sd-local-all")
+        elif task["kind"] == "sweep":
+            data = sgw.search({"searchText": "", "page": int(payload.get("page", 1)),
+                               "pageSize": settings.get("page_size"), "sortColumn": "1"})
+            items, total = sgw.parse_items(data)
+            new, upd = pipeline.ingest(items, is_local=False, pickup_only=False, profile_id="broad-ending")
+            run.update(new=new, updated=upd, total=total)
         elif task["kind"] in ("search", "refresh"):
             data = sgw.search({"searchText": payload["searchText"], "page": 1,
                                "pageSize": settings.get("page_size"), "sortColumn": "1"})

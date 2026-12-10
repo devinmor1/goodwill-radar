@@ -1,6 +1,6 @@
 /* Goodwill Radar service worker: app-shell cache + push notifications. API data is never cached. */
-const SHELL = "gr-shell-v2";
-const ASSETS = ["/", "/static/styles.css?v=2", "/static/app.js?v=2", "/static/icons/icon-192.png", "/manifest.webmanifest"];
+const SHELL = "gr-shell-v3";
+const ASSETS = ["/", "/static/styles.css?v=3", "/static/app.js?v=3", "/static/icons/icon-192.png", "/manifest.webmanifest"];
 
 self.addEventListener("install", e => { e.waitUntil(caches.open(SHELL).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", e => {

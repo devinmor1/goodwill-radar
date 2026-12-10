@@ -59,7 +59,7 @@ const VIEWS = {
   dismissed: ["Dismissed", "Tap an item to restore it"],
 };
 const GROUP_LABELS = { "wu-tang": "Wu-Tang", "mac-miller": "Mac Miller", vinyl: "Vinyl", dj: "DJ gear", "ai-hardware": "AI hardware",
-  cameras: "Cameras", sneakers: "Sneakers", sunglasses: "Sunglasses", golf: "Golf", bikes: "Bikes" };
+  "music-gear": "Music gear", cameras: "Cameras", sneakers: "Sneakers", sunglasses: "Sunglasses", golf: "Golf", bikes: "Bikes" };
 
 // ---------------------------------------------------------------- router
 window.addEventListener("hashchange", route);
@@ -88,9 +88,11 @@ function header(title, sub, extra = "") {
   let pill = `<span class="pill"><span class="dot"></span>Off</span>`;
   if (m.paused) pill = `<span class="pill paused"><span class="dot"></span>Paused</span>`;
   else if (m.live) pill = `<span class="pill live"><span class="dot"></span>Live</span>`;
-  else if (m.sample_mode) pill = `<span class="pill sample"><span class="dot"></span>Sample data</span>`;
-  return `<header class="top"><div class="brand">${ICON.radar}<h1>Goodwill <span>Radar</span></h1><div class="spacer"></div>
-    <a href="#/system" style="text-decoration:none">${pill}</a></div>
+  else if (m.sample_mode) pill = `<span class="pill sample"><span class="dot"></span>Sample</span>`;
+  return `<header class="top"><div class="brand">${ICON.radar}<h1><b class="gw">Goodwill </b><span>Radar</span></h1><div class="spacer"></div>
+    <a href="#/system" style="text-decoration:none">${pill}</a>
+    <button class="iconbtn" id="hdr-refresh" title="Refresh">${ICON.refresh}</button>
+    <button class="btn sm primary" id="hdr-scan">Scan now</button></div>
     <div class="titlebar"><h2>${esc(title)}</h2></div>${sub ? `<div class="titlebar" style="margin-top:-6px"><span class="sub">${esc(sub)}</span></div>` : ""}${extra}</header>`;
 }
 
@@ -116,6 +118,21 @@ function setCounts() {
     el.textContent = c[k] || ""; el.classList.toggle("hidden", !c[k]);
   }
 }
+
+document.addEventListener("click", async e => {
+  const t = e.target.closest("#hdr-refresh, #hdr-scan");
+  if (!t) return;
+  if (t.id === "hdr-refresh") { route(); return; }
+  t.disabled = true;
+  try {
+    const r = await api("/api/system/scan-now", { method: "POST", body: { slot: "every_scan" } });
+    const q = await api("/api/system").catch(() => null);
+    const queued = q ? Object.values(q.queue || {}).reduce((a, b) => a + b, 0) : 0;
+    const mins = q ? Math.round(queued * (state.settings?.request_spacing_seconds || 120) / 60) : 0;
+    toast(r.enqueued.search + r.enqueued.local ? `Scan queued. ~${queued} searches, about ${mins} min. New finds appear as they come in.` : `Already scanning: ${queued} searches left (~${mins} min).`);
+  } catch (err) { toast(err.message); }
+  t.disabled = false;
+});
 
 // ---------------------------------------------------------------- feed
 async function renderFeed(view) {

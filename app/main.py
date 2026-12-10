@@ -31,7 +31,7 @@ def _startup() -> None:
     db.migrate()
     notify.vapid_keys()
     # re-run matching on open listings whenever the built-in search profiles change
-    PROFILE_RULES_VERSION = 2
+    PROFILE_RULES_VERSION = 3
     if (settings.get("x_profile_rules_version") or 0) < PROFILE_RULES_VERSION:
         for r in db.q("SELECT id, title, is_local FROM listings WHERE status='open'"):
             db.ex("DELETE FROM matches WHERE listing_id=?", (r["id"],))
