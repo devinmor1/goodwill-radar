@@ -30,6 +30,14 @@ _login_attempts: dict[str, list[float]] = {}
 def _startup() -> None:
     db.migrate()
     notify.vapid_keys()
+    # re-run matching on open listings whenever the built-in search profiles change
+    PROFILE_RULES_VERSION = 2
+    if (settings.get("x_profile_rules_version") or 0) < PROFILE_RULES_VERSION:
+        for r in db.q("SELECT id, title, is_local FROM listings WHERE status='open'"):
+            db.ex("DELETE FROM matches WHERE listing_id=?", (r["id"],))
+            pipeline._classify(r["id"], r["title"], bool(r["is_local"]), None)
+        db.ex("UPDATE economics SET computed_at=NULL")
+        settings.put("x_profile_rules_version", PROFILE_RULES_VERSION)
     if settings.get("sample_mode") and not db.q1("SELECT 1 FROM listings WHERE is_sample=1"):
         if not db.q1("SELECT 1 FROM listings WHERE is_sample=0"):
             sample.load()
