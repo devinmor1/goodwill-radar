@@ -228,3 +228,27 @@ def test_sample_rows_are_labeled_and_never_alert():
     for v in db.q("SELECT method_note, comps FROM valuations"):
         if db.jload(v["comps"]):
             assert "SAMPLE" in v["method_note"]
+
+
+def test_ai_estimate_used_only_when_no_comps(monkeypatch):
+    monkeypatch.setattr(valuation, "ai_estimate", lambda l, a, asking: {
+        "low": 80.0, "likely": 120.0, "high": 160.0, "confidence": "medium", "reasoning": "test", "model": "m"})
+    monkeypatch.setattr(valuation, "fetch_ebay_browse", lambda q: None)
+    db.ex("INSERT INTO listings(id,title,current_price,minimum_bid,status,end_time,first_seen,last_seen) "
+          "VALUES(5,'Fluke 87V multimeter',20,21,'open','2099-01-01T00:00:00Z','x','x')")
+    v = valuation.value_listing(db.q1("SELECT * FROM listings WHERE id=5"), None)
+    assert v["evidence_type"] == "ai_estimate" and v["conservative_value"] == 102.0
+    assert "ebay.com/sch" in v["sold_search_url"] and "LH_Sold=1" in v["sold_search_url"]
+
+
+def test_asking_comps_beat_ai_estimate(monkeypatch):
+    monkeypatch.setattr(valuation, "ai_estimate", lambda l, a, asking: {
+        "low": 1.0, "likely": 2.0, "high": 3.0, "confidence": "low", "reasoning": "x", "model": "m"})
+    monkeypatch.setattr(valuation, "fetch_ebay_browse", lambda q: [
+        {"title": "Fluke 87V multimeter", "price": p, "evidence": "asking"} for p in (150, 160, 170, 180)])
+    db.ex("INSERT INTO listings(id,title,current_price,minimum_bid,status,end_time,first_seen,last_seen) "
+          "VALUES(6,'Fluke 87V multimeter',20,21,'open','2099-01-01T00:00:00Z','x','x')")
+    v = valuation.value_listing(db.q1("SELECT * FROM listings WHERE id=6"), None)
+    assert v["evidence_type"] == "asking"
+    assert v["conservative_value"] == round(min(165 * 0.70, 150), 2)
+    assert v["ai_likely"] == 2.0  # still shown alongside

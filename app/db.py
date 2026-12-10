@@ -250,6 +250,17 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX IF NOT EXISTS ix_events_action ON events(action);
     """,
+    # 3: AI resale estimate + eBay asking prices; re-value everything that had no evidence
+    """
+    ALTER TABLE valuations ADD COLUMN ai_low REAL;
+    ALTER TABLE valuations ADD COLUMN ai_likely REAL;
+    ALTER TABLE valuations ADD COLUMN ai_high REAL;
+    ALTER TABLE valuations ADD COLUMN ai_note TEXT;
+    ALTER TABLE valuations ADD COLUMN ai_model TEXT;
+    ALTER TABLE valuations ADD COLUMN sold_search_url TEXT;
+    DELETE FROM valuations WHERE source='none' OR evidence_type='none';
+    UPDATE economics SET computed_at=NULL;
+    """,
 ]
 
 

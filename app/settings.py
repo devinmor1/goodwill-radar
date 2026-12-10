@@ -42,6 +42,11 @@ DEFAULTS: dict[str, Any] = {
     "soldcomps_hydrate_best_offer": True,
     "discogs_enabled": True,
     "comp_cache_days": 7,
+    "ebay_browse_enabled": True,           # free eBay API: ACTIVE listings (asking prices) only
+    "asking_to_sold_factor": 0.70,         # value = 70% of typical asking price (asking runs above sold)
+    "ai_estimate_enabled": True,           # local model gives a ballpark resale estimate (labeled, never a "sale")
+    "ai_estimate_model": "gpt-oss:20b",
+    "ai_estimate_haircut": 0.85,           # when only the AI estimate exists, value = 85% of its "likely" price
     "comp_windows_days": [30, 90, 180, 365],
     # ---- money ----
     "sales_tax_rate": 0.0775,              # San Diego base rate; ShopGoodwill charges tax by ship-to

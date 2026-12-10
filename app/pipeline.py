@@ -213,11 +213,15 @@ def alerts_for(listing: dict[str, Any], matches: list[dict[str, Any]], econ: dic
         go("mac_miller", "New Mac Miller find", f"{listing['title']}\nBid ${price:.2f} · {t_left} left", f"mac:{lid}")
 
     net = econ.get("net_profit")
-    if net is not None and (val or {}).get("evidence_type") == "sold":
+    ev = (val or {}).get("evidence_type")
+    if net is not None and ev in ("sold", "asking", "ai_estimate"):
         tier = "high" if net >= s["high_profit"] else "normal" if net >= s["notify_min_profit"] else None
+        if ev != "sold" and tier != "high":
+            tier = None  # estimates only alert when the margin is big enough to survive being wrong
         roi_ok = (econ.get("roi") or 0) >= s["min_roi"]
         if tier and roi_ok:
-            label = "High-profit flip" if tier == "high" else "Flip opportunity"
+            label = ("High-profit flip" if tier == "high" else "Flip opportunity") + (
+                "" if ev == "sold" else " (est. from asking prices)" if ev == "asking" else " (AI estimate)")
             local = " · San Diego pickup" if listing.get("is_local") else ""
             body = (f"{listing['title']}\nBid ${price:.2f} → resale ~${econ['resale_value']:.0f} · net ~${net:.0f}"
                     f" · max bid ${econ.get('max_bid') or 0:.0f}{local}\n{t_left} left")

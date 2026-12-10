@@ -99,7 +99,7 @@ FEED_SQL = """
 SELECT l.*, e.net_profit, e.roi, e.max_bid, e.acquisition_cost, e.resale_score, e.personal_score, e.breakdown,
        a.identified_product, a.confidence AS ai_confidence, a.visual_status, a.untested, a.stage1_reasons, a.risks,
        v.conservative_value, v.most_recent_price, v.most_recent_date, v.median AS comp_median, v.n AS comp_n,
-       v.evidence_type, v.confidence AS val_confidence, v.liquidity,
+       v.evidence_type, v.confidence AS val_confidence, v.liquidity, v.ai_likely, v.ai_low, v.ai_high, v.sold_search_url,
        COALESCE(u.saved,0) saved, COALESCE(u.favorite,0) favorite, COALESCE(u.dismissed,0) dismissed,
        COALESCE(u.archived,0) archived, u.notes, u.bid_limit, COALESCE(u.purchased,0) purchased, COALESCE(u.resold,0) resold,
        u.dismissed_price,
@@ -134,9 +134,10 @@ def card(r: dict[str, Any]) -> dict[str, Any]:
     badges = []
     if r.get("is_sample"):
         badges.append(("SAMPLE", "sample"))
-    if net is not None and net >= s["high_profit"] and r.get("evidence_type") == "sold":
+    est = r.get("evidence_type") in ("sold", "asking", "ai_estimate")
+    if net is not None and net >= s["high_profit"] and est:
         badges.append(("High profit", "profit-high"))
-    elif net is not None and net >= s["min_profit"] and r.get("evidence_type") == "sold":
+    elif net is not None and net >= s["min_profit"] and est:
         badges.append(("Profit", "profit"))
     if h is not None and 0 < h <= 3:
         badges.append(("Ending soon", "ending"))
@@ -148,8 +149,10 @@ def card(r: dict[str, Any]) -> dict[str, Any]:
         badges.append(("SD pickup", "local"))
     if r.get("untested"):
         badges.append(("Untested", "warn"))
-    if r.get("val_confidence") in ("low", "manual_research") or r.get("evidence_type") == "asking":
-        badges.append(("Low-confidence value", "muted"))
+    if r.get("evidence_type") == "asking":
+        badges.append(("From asking prices", "muted"))
+    elif r.get("evidence_type") == "ai_estimate":
+        badges.append(("AI estimate", "muted"))
     why = db.jload(r.get("stage1_reasons"), []) or []
     return {
         "id": r["id"], "title": r["title"], "image_url": r.get("image_url"), "is_sample": bool(r.get("is_sample")),
@@ -161,6 +164,8 @@ def card(r: dict[str, Any]) -> dict[str, Any]:
         "most_recent_date": r.get("most_recent_date"), "comp_median": r.get("comp_median"), "comp_n": r.get("comp_n"),
         "resale_value": r.get("conservative_value"), "evidence_type": r.get("evidence_type"),
         "val_confidence": r.get("val_confidence"), "liquidity": r.get("liquidity"),
+        "ai_likely": r.get("ai_likely"), "ai_low": r.get("ai_low"), "ai_high": r.get("ai_high"),
+        "sold_search_url": r.get("sold_search_url"),
         "net_profit": net, "roi": r.get("roi"), "max_bid": r.get("max_bid"),
         "personal_max_bid": (db.jload(r.get("breakdown"), {}) or {}).get("personal_max_bid"),
         "end_time": r.get("end_time"), "hours_left": h,
@@ -278,7 +283,8 @@ def item(lid: int) -> dict[str, Any]:
                                "model_used", "stage1_score", "stage1_reasons", "updated_at")}
     c["valuation"] = {**{k: v.get(k) for k in ("query", "source", "evidence_type", "most_recent_price", "most_recent_date",
                                                 "median", "mean", "low", "high", "n", "window_days", "conservative_value",
-                                                "as_is_value", "liquidity", "confidence", "method_note", "updated_at")},
+                                                "as_is_value", "liquidity", "confidence", "method_note", "updated_at",
+                                                "ai_low", "ai_likely", "ai_high", "ai_note", "ai_model", "sold_search_url")},
                       "comps": db.jload(v.get("comps"), [])}
     c["economics"] = db.jload(r.get("breakdown"), {}) or {}
     c["manual_comps"] = db.q("SELECT * FROM manual_comps WHERE listing_id=? ORDER BY id DESC", (lid,))
@@ -483,7 +489,7 @@ def get_settings() -> dict[str, Any]:
     s = settings.all_settings()
     return {"settings": {k: s[k] for k in PUBLIC_SETTING_KEYS},
             "secrets_present": {k: bool(settings.secret(k)) for k in
-                                ("SOLDCOMPS_API_KEY", "DISCOGS_TOKEN", "EBAY_MI_OAUTH_TOKEN", "SMTP_USER", "SMTP_PASSWORD",
+                                ("EBAY_CLIENT_ID", "EBAY_CLIENT_SECRET", "SOLDCOMPS_API_KEY", "DISCOGS_TOKEN", "EBAY_MI_OAUTH_TOKEN", "SMTP_USER", "SMTP_PASSWORD",
                                  "EXTERNAL_AI_API_KEY", "APP_PASSWORD")},
             "groups": profiles.groups()}
 

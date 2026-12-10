@@ -10,6 +10,7 @@ Nothing here invents prices, dates or links. With no evidence the item is marked
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import statistics
 from datetime import date, timedelta
@@ -167,6 +168,120 @@ def fetch_discogs(query: str) -> list[dict[str, Any]] | None:
     return comps
 
 
+_ebay_token: dict[str, Any] = {}
+
+
+def _ebay_app_token() -> str | None:
+    cid, sec = settings.secret("EBAY_CLIENT_ID"), settings.secret("EBAY_CLIENT_SECRET")
+    if not (cid and sec):
+        return None
+    if _ebay_token.get("exp", 0) > utcnow().timestamp() + 60:
+        return _ebay_token["tok"]
+    import base64
+    basic = base64.b64encode(f"{cid}:{sec}".encode()).decode()
+    with httpx.Client(timeout=20) as c:
+        r = c.post("https://api.ebay.com/identity/v1/oauth2/token",
+                   headers={"Authorization": f"Basic {basic}", "Content-Type": "application/x-www-form-urlencoded"},
+                   data={"grant_type": "client_credentials", "scope": "https://api.ebay.com/oauth/api_scope"})
+    if r.status_code != 200:
+        return None
+    j = r.json()
+    _ebay_token.update(tok=j["access_token"], exp=utcnow().timestamp() + int(j.get("expires_in", 7200)))
+    return _ebay_token["tok"]
+
+
+def fetch_ebay_browse(query: str) -> list[dict[str, Any]] | None:
+    """eBay's free official Browse API. ACTIVE listings only, so these are ASKING prices, never sales."""
+    if not settings.get("ebay_browse_enabled"):
+        return None
+    cached = _cache_get("ebay_browse", query)
+    if cached is not None:
+        return cached
+    tok = _ebay_app_token()
+    if not tok:
+        return None
+    with httpx.Client(timeout=25) as c:
+        r = c.get("https://api.ebay.com/buy/browse/v1/item_summary/search",
+                  params={"q": query, "limit": 50, "filter": "buyingOptions:{FIXED_PRICE},deliveryCountry:US"},
+                  headers={"Authorization": f"Bearer {tok}", "X-EBAY-C-MARKETPLACE-ID": "EBAY_US"})
+    if r.status_code != 200:
+        return None
+    comps = []
+    for it in r.json().get("itemSummaries", []) or []:
+        try:
+            price = float(it["price"]["value"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        ship = None
+        for so in it.get("shippingOptions", []) or []:
+            try:
+                ship = float(so["shippingCost"]["value"])
+                break
+            except (KeyError, TypeError, ValueError):
+                pass
+        comps.append({"title": it.get("title"), "price": price, "date": None, "url": it.get("itemWebUrl"),
+                      "condition": it.get("condition"), "shipping": ship, "evidence": "asking",
+                      "source": "eBay active listing (asking)"})
+    _cache_put("ebay_browse", query, comps)
+    return comps
+
+
+def ebay_sold_url(query: str) -> str:
+    from urllib.parse import quote_plus
+    return f"https://www.ebay.com/sch/i.html?_nkw={quote_plus(query)}&LH_Sold=1&LH_Complete=1&_sop=13"
+
+
+AI_PROMPT = """You are an experienced eBay reseller. Estimate what this exact item realistically SELLS for on eBay
+today (completed sale price, not asking price), in the condition described. Be conservative and specific.
+
+Item: {item}
+Listing title: {title}
+Condition notes: {cond}
+Untested / as-is: {untested}
+{asking}
+Rules: asking prices usually run 15-35% above actual sold prices. If the item is a lot/collection, value the lot as a
+whole assuming some pieces won't sell. If you genuinely can't tell what it is, say so with low confidence.
+Return ONLY JSON: {{"low": number, "likely": number, "high": number, "confidence": "low|medium|high",
+"reasoning": "one or two short sentences on what drives the price"}}"""
+
+
+def ai_estimate(listing: dict[str, Any], analysis: dict[str, Any] | None, asking: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Ballpark from a local model. Labeled AI estimate everywhere; never presented as a sale."""
+    if not settings.get("ai_estimate_enabled"):
+        return None
+    item = (analysis or {}).get("identified_product") or listing.get("title")
+    ask_txt = ""
+    if asking:
+        ps = sorted(c["price"] for c in asking)[:15]
+        ask_txt = "Current eBay asking prices for similar listings: " + ", ".join(f"${p:.0f}" for p in ps)
+    prompt = AI_PROMPT.format(item=item, title=listing.get("title"), cond=(analysis or {}).get("condition") or "unknown",
+                              untested="yes" if (analysis or {}).get("untested") or re.search(
+                                  r"untested|as[\s\-]is|for parts", listing.get("title", ""), re.I) else "no", asking=ask_txt)
+    url = settings.get("ollama_url").rstrip("/") + "/api/chat"
+    model = settings.get("ai_estimate_model")
+    try:
+        with httpx.Client(timeout=180, proxy=settings.get("ollama_proxy") or None) as c:
+            r = c.post(url, json={"model": model, "stream": False, "format": "json", "options": {"temperature": 0.2},
+                                  "messages": [{"role": "user", "content": prompt}]})
+            r.raise_for_status()
+            txt = r.json().get("message", {}).get("content", "")
+    except Exception:  # noqa: BLE001
+        return None
+    m = re.search(r"\{.*\}", txt, re.S)
+    if not m:
+        return None
+    try:
+        j = json.loads(m.group(0))
+        low, likely, high = float(j["low"]), float(j["likely"]), float(j["high"])
+    except (ValueError, KeyError, TypeError):
+        return None
+    if not (0 < low <= likely <= high) or high > 100000:
+        return None
+    return {"low": round(low, 2), "likely": round(likely, 2), "high": round(high, 2),
+            "confidence": str(j.get("confidence", "low")), "reasoning": str(j.get("reasoning", ""))[:400],
+            "model": model}
+
+
 def _f(v: Any) -> float | None:
     try:
         return float(v)
@@ -248,10 +363,14 @@ def summarize(comps: list[dict[str, Any]], is_untested: bool = False) -> dict[st
     elif asking:
         prices = sorted(c["price"] for c in asking)
         med = statistics.median(prices)
+        f = float(settings.get("asking_to_sold_factor"))
+        cons = min(med * f, prices[0])
         out.update({"median": round(med, 2), "low": prices[0], "high": prices[-1], "mean": round(statistics.fmean(prices), 2),
-                    "conservative_value": round(prices[0] * 0.7, 2), "evidence_type": "asking",
-                    "confidence": "low", "liquidity": "unknown",
-                    "method_note": "No verified sold comps. Estimate uses 70% of the lowest ASKING price (not a sale)."})
+                    "conservative_value": round(cons, 2), "evidence_type": "asking",
+                    "confidence": "medium" if len(prices) >= 8 else "low",
+                    "liquidity": "steady" if len(prices) >= 15 else "unknown",
+                    "method_note": f"No sold data. {len(prices)} similar eBay listings are ASKING a median ${med:.0f}; "
+                                   f"value uses {int(f*100)}% of that (capped at the lowest ask). Tap 'eBay sold' to confirm."})
     else:
         out.update({"evidence_type": "none", "confidence": "manual_research", "conservative_value": None,
                     "method_note": "No reliable sold comparisons found. Needs manual research."})
@@ -305,6 +424,16 @@ def value_listing(listing: dict[str, Any], analysis: dict[str, Any] | None, *, a
                     comps += rel
                     sources.append(name)
                     break
+    if not any(c["evidence"] == "sold" for c in comps):
+        try:
+            got = fetch_ebay_browse(query)
+        except Exception:  # noqa: BLE001
+            got = None
+        if got:
+            rel = relevant(got, query)
+            if rel:
+                comps += rel
+                sources.append("ebay_asking")
     if is_vinyl and not any(c["evidence"] == "sold" for c in comps):
         try:
             got = fetch_discogs(query)
@@ -316,15 +445,33 @@ def value_listing(listing: dict[str, Any], analysis: dict[str, Any] | None, *, a
     untested = bool(analysis and analysis.get("untested")) or bool(
         re.search(r"untested|as[\s\-]is|for parts|not working|repair", listing.get("title", ""), re.I))
     summary = summarize(comps, untested)
-    summary.update({"query": query, "source": "+".join(sources) or "none", "comps": comps[:40]})
+    ai = None
+    if allow_paid and not listing.get("is_sample"):
+        ai = ai_estimate(listing, analysis, [c for c in comps if c.get("evidence") == "asking"])
+    if ai:
+        summary.update({"ai_low": ai["low"], "ai_likely": ai["likely"], "ai_high": ai["high"],
+                        "ai_note": f"{ai['reasoning']} ({ai['confidence']} confidence)", "ai_model": ai["model"]})
+        if summary.get("evidence_type") == "none":
+            v = round(ai["likely"] * float(settings.get("ai_estimate_haircut")), 2)
+            summary.update({"evidence_type": "ai_estimate", "conservative_value": v, "median": ai["likely"],
+                            "low": ai["low"], "high": ai["high"], "confidence": "low", "liquidity": "unknown",
+                            "method_note": f"No sold or asking data. AI estimate ${ai['low']:.0f} to ${ai['high']:.0f} "
+                                           f"(likely ${ai['likely']:.0f}); value uses {int(float(settings.get('ai_estimate_haircut'))*100)}% "
+                                           f"of likely. Tap 'eBay sold' to confirm."})
+            if untested:
+                summary["as_is_value"] = round(v * 0.55, 2)
+    summary.update({"query": query, "source": "+".join(sources + (["ai"] if ai else [])) or "none", "comps": comps[:40],
+                    "sold_search_url": ebay_sold_url(query)})
     return summary
 
 
 def save_valuation(listing_id: int, v: dict[str, Any]) -> None:
     db.ex("""INSERT OR REPLACE INTO valuations(listing_id, query, source, evidence_type, comps, most_recent_price,
              most_recent_date, median, mean, low, high, n, window_days, conservative_value, as_is_value, liquidity,
-             confidence, method_note, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+             confidence, method_note, updated_at, ai_low, ai_likely, ai_high, ai_note, ai_model, sold_search_url)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
           (listing_id, v.get("query"), v.get("source"), v.get("evidence_type"), db.jdump(v.get("comps", [])),
            v.get("most_recent_price"), v.get("most_recent_date"), v.get("median"), v.get("mean"), v.get("low"),
            v.get("high"), v.get("n", 0), v.get("window_days"), v.get("conservative_value"), v.get("as_is_value"),
-           v.get("liquidity"), v.get("confidence"), v.get("method_note"), iso(utcnow())))
+           v.get("liquidity"), v.get("confidence"), v.get("method_note"), iso(utcnow()), v.get("ai_low"),
+           v.get("ai_likely"), v.get("ai_high"), v.get("ai_note"), v.get("ai_model"), v.get("sold_search_url")))

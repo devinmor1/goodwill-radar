@@ -151,10 +151,12 @@ function cardHTML(i, view) {
   const net = i.net_profit;
   const netCls = net === null || net === undefined ? "dim" : net >= 0 ? "pos" : "neg";
   const maxBid = personalOnly ? i.personal_max_bid : i.max_bid;
-  const comp = i.most_recent_price ? money(i.most_recent_price) : (i.comp_median ? money(i.comp_median) : "—");
+  const evTag = { sold: "sold", asking: "est.", ai_estimate: "AI est." }[i.evidence_type] || "";
+  const comp = i.resale_value ? money(i.resale_value) : (i.ai_likely ? money(i.ai_likely) : "—");
+  const valLabel = i.evidence_type === "sold" ? "Resale" : i.evidence_type ? "Resale " + evTag : "Resale";
   const m4 = personalOnly
-    ? [["Bid", money(i.current_price, 2)], ["Sold for", comp], ["Pay up to", maxBid !== null && maxBid !== undefined ? money(maxBid) : "—"], ["All-in", money(i.acquisition_cost)]]
-    : [["Bid", money(i.current_price, 2)], ["Sold for", comp], ["Max bid", maxBid !== null && maxBid !== undefined ? money(maxBid) : "—"], ["Net", net === null || net === undefined ? "—" : money(net)]];
+    ? [["Bid", money(i.current_price, 2)], [valLabel, comp], ["Pay up to", maxBid !== null && maxBid !== undefined ? money(maxBid) : "—"], ["All-in", money(i.acquisition_cost)]]
+    : [["Bid", money(i.current_price, 2)], [valLabel, comp], ["Max bid", maxBid !== null && maxBid !== undefined ? money(maxBid) : "—"], ["Net", net === null || net === undefined ? "—" : money(net)]];
   const img = i.image_url ? `background-image:url('${esc(i.image_url)}')` : "";
   return `<article class="card" data-id="${i.id}">
     <div class="row"><div class="thumb" style="${img}"><span class="cd ${soon ? "soon" : ""}">${esc(timeLeft(i.hours_left))}</span></div>
@@ -185,9 +187,10 @@ async function renderItem(id) {
   const e = i.economics || {}, v = i.valuation || {}, a = i.analysis || {};
   const personalOnly = i.feeds.includes("personal") && !i.feeds.includes("resale");
   const maxBid = personalOnly ? e.personal_max_bid : i.max_bid;
-  const recent = v.most_recent_price ? `${money(v.most_recent_price)}` : "—";
+  const recent = v.most_recent_price ? `${money(v.most_recent_price)}` : v.conservative_value ? money(v.conservative_value) : "—";
+  const recentLabel = v.most_recent_price ? "Most recent sold" : v.evidence_type === "asking" ? "Est. resale (from asks)" : v.evidence_type === "ai_estimate" ? "AI resale estimate" : "Most recent sold";
   const evidenceNote = v.evidence_type === "sold" ? `${v.n} verified sale${v.n === 1 ? "" : "s"}${v.window_days ? `, last ${v.window_days} days` : ""}`
-    : v.evidence_type === "asking" ? "asking prices only (not sales)" : "no reliable comps yet";
+    : v.evidence_type === "asking" ? `${v.n || ""} eBay asks, median ${money(v.median)}` : v.evidence_type === "ai_estimate" ? `range ${money(v.ai_low)} to ${money(v.ai_high)}` : "no comps yet";
   const comps = (v.comps || []).slice().sort((x, y) => (y.date || "").localeCompare(x.date || ""));
   $app.innerHTML = `<main class="detail">
     <button class="back" onclick="history.length>1?history.back():location.hash='#/resale'">${ICON.back} Back</button>
@@ -197,7 +200,7 @@ async function renderItem(id) {
     <div class="badges">${i.badges.map(([t, c]) => `<span class="b ${c}">${esc(t)}</span>`).join("")}</div>
     <div class="bigstats num">
       <div class="stat"><div class="k">Current bid</div><div class="v">${money(i.current_price, 2)}</div><div class="s">${i.num_bids} bid${i.num_bids === 1 ? "" : "s"} · next min ${money(i.minimum_bid, 2)}</div></div>
-      <div class="stat"><div class="k">Most recent sold</div><div class="v">${recent}</div><div class="s">${v.most_recent_date ? esc(v.most_recent_date) : esc(evidenceNote)}</div></div>
+      <div class="stat"><div class="k">${recentLabel}</div><div class="v">${recent}</div><div class="s">${v.most_recent_date ? esc(v.most_recent_date) : esc(evidenceNote)}</div></div>
       <div class="stat ${!personalOnly && i.net_profit > 0 ? "hl" : ""}"><div class="k">${personalOnly ? "Typical price" : "Est. net profit"}</div>
         <div class="v ${personalOnly ? "" : (i.net_profit > 0 ? "pos" : i.net_profit < 0 ? "neg" : "")}">${personalOnly ? money(v.median) : money(i.net_profit)}</div>
         <div class="s">${personalOnly ? "median of sales" : `ROI ${pct(i.roi)} · resale ${money(i.resale_value)}`}</div></div>
@@ -206,6 +209,7 @@ async function renderItem(id) {
     </div>
     <div class="actions">
       ${i.url ? `<a class="btn primary" href="${esc(i.url)}" target="_blank" rel="noopener">Open on ShopGoodwill</a>` : `<span class="btn" title="Sample items have no real listing">Sample item</span>`}
+      ${v.sold_search_url || i.sold_search_url ? `<a class="btn" href="${esc(v.sold_search_url || i.sold_search_url)}" target="_blank" rel="noopener">eBay sold</a>` : ""}
       <button class="btn ${i.saved ? "on" : ""}" data-act="${i.saved ? "unsave" : "save"}">${i.saved ? "Saved" : "Save"}</button>
       <button class="btn ${i.favorite ? "on" : ""}" data-act="${i.favorite ? "unfavorite" : "favorite"}">${i.favorite ? "★ Favorite" : "☆ Favorite"}</button>
       ${i.dismissed ? `<button class="btn" data-act="undismiss">Restore</button>` : `<button class="btn danger" data-act="dismiss">Dismiss</button>`}
@@ -244,6 +248,9 @@ async function renderItem(id) {
 
     <section class="panel"><h3>Valuation <span class="tag">${esc((v.source || "none").toUpperCase())} · ${esc(v.confidence || "")}</span></h3>
       <div class="note" style="margin-bottom:10px">${esc(v.method_note || "Not valued yet.")}${v.query ? ` Search: “${esc(v.query)}”.` : ""}</div>
+      ${v.ai_likely ? `<div class="stat" style="margin-bottom:12px"><div class="k">AI resale estimate <span class="b muted">not a sale</span></div>
+        <div class="v num">${money(v.ai_likely)} <span class="note">(${money(v.ai_low)} to ${money(v.ai_high)})</span></div>
+        <div class="s">${esc(v.ai_note || "")}</div></div>` : ""}
       ${v.n ? `<div class="kv num"><div class="k">Median</div><div>${money(v.median)}</div><div class="k">Average</div><div>${money(v.mean)}</div>
         <div class="k">Range</div><div>${money(v.low)} to ${money(v.high)}</div><div class="k">Conservative</div><div><b>${money(v.conservative_value)}</b></div>
         ${v.as_is_value ? `<div class="k">As-is (untested)</div><div>${money(v.as_is_value)}</div>` : ""}<div class="k">Liquidity</div><div>${esc(v.liquidity || "")}</div></div>` : ""}
@@ -258,7 +265,7 @@ async function renderItem(id) {
         <label class="f">Type<select class="inp" id="mc-type"><option value="sold">Sold (completed sale)</option><option value="asking">Asking price (not a sale)</option></select></label>
         <button class="btn good" id="mc-add">Add comp</button>
         ${(i.manual_comps || []).map(c => `<div class="note">${money(c.price, 2)} ${esc(c.sold_date || "")} ${esc(c.evidence_type)} <a href="#" data-delcomp="${c.id}">remove</a></div>`).join("")}</div></details>
-      ${i.url ? `<div class="actions" style="margin:10px 0 0"><button class="btn sm" id="revalue">Refresh comps</button></div>` : ""}
+      ${i.url ? `<div class="actions" style="margin:10px 0 0"><button class="btn sm" id="revalue">Refresh value</button>${v.sold_search_url ? `<a class="btn sm" href="${esc(v.sold_search_url)}" target="_blank" rel="noopener">See eBay sold prices</a>` : ""}</div>` : ""}
     </section>
 
     ${(e.lines || []).length ? `<section class="panel"><h3>Profit math <span class="tag">${esc(e.channel || "")}</span></h3>
@@ -409,7 +416,9 @@ const SETTING_GROUPS = [
   ["AI & valuation", [["vision_enabled", "Photo analysis", "", "bool"], ["ollama_url", "Ollama URL", "your 4080 over Tailscale", "text"],
     ["ollama_model", "Vision model", "", "text"], ["stage2_min_score", "Photo analysis threshold", "0-1", "num"],
     ["external_ai_enabled", "External AI fallback", "", "bool"], ["external_ai_model", "External model", "", "text"],
-    ["external_ai_monthly_budget_usd", "External AI budget ($/mo)", "", "num"], ["soldcomps_enabled", "SoldComps (eBay sold)", "", "bool"],
+    ["external_ai_monthly_budget_usd", "External AI budget ($/mo)", "", "num"], ["ebay_browse_enabled", "eBay asking prices (free)", "", "bool"], ["asking_to_sold_factor", "Asking-to-sold factor", "0.70 = value at 70% of typical ask", "num"],
+    ["ai_estimate_enabled", "AI resale estimate", "", "bool"], ["ai_estimate_model", "Estimate model (Ollama)", "", "text"],
+    ["soldcomps_enabled", "SoldComps (eBay sold)", "", "bool"],
     ["soldcomps_monthly_request_cap", "SoldComps lookups / month", "free tier = 100", "num"], ["discogs_enabled", "Discogs (records)", "", "bool"],
     ["comp_cache_days", "Reuse comps for (days)", "", "num"]]],
 ];
