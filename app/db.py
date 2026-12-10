@@ -261,6 +261,11 @@ MIGRATIONS: list[str] = [
     DELETE FROM valuations WHERE source='none' OR evidence_type='none';
     UPDATE economics SET computed_at=NULL;
     """,
+    # 4: retry valuations that came back empty before the AI-estimate fix
+    """
+    DELETE FROM valuations WHERE evidence_type='none' OR evidence_type IS NULL;
+    UPDATE economics SET computed_at=NULL;
+    """,
 ]
 
 

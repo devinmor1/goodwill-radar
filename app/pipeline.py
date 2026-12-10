@@ -153,7 +153,9 @@ def _process_one(listing: dict[str, Any], stats: dict[str, int]) -> None:
 
     # ---- valuation (comps are budgeted: only promising listings get paid lookups)
     val = db.q1("SELECT * FROM valuations WHERE listing_id=?", (lid,))
-    stale = val is None or (utcnow() - parse_iso(val["updated_at"])).days >= int(settings.get("comp_cache_days"))
+    age_h = (utcnow() - parse_iso(val["updated_at"])).total_seconds() / 3600 if val else None
+    stale = val is None or age_h >= 24 * int(settings.get("comp_cache_days")) or (
+        val.get("evidence_type") in (None, "none") and age_h >= 2)
     if worth_deep and stale and not listing.get("is_sample"):
         is_vinyl = bool(re.search(r"vinyl|\blp\b|record|12\"|45 rpm", listing["title"], re.I)) or any(
             m["profile_id"].startswith("vinyl") for m in matches)

@@ -67,7 +67,9 @@ DEFAULT_PROFILES: list[dict[str, Any]] = [
                   r"raekwon", r"ol'? dirty", r"\bodb\b", r"inspectah", r"u-?god", r"masta killa", r"cappadonna",
                   r"\bredman\b", r"gravediggaz", r"killarmy", r"cuban linx", r"36 chambers", r"liquid swords",
                   r"ironman", r"tical"],
-        "exclude": [r"redman (chewing|tobacco|pouch)", r"red man (chewing|tobacco)"],
+        "exclude": [r"redman (chewing|tobacco|pouch)", r"red man (chewing|tobacco)", r"\bscream\b", r"halloween",
+                    r"costume", r"\bmask", r"tumbler", r"(matt|dave) redman", r"worship", r"hymn", r"christian",
+                    r"gospel", r"\bcup\b"],
         "deprioritize": [r"\bt-?shirt\b(?!.*(vintage|90s|rare|single stitch|promo|tour))"],
     },
     {

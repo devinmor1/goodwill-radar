@@ -258,22 +258,43 @@ def ai_estimate(listing: dict[str, Any], analysis: dict[str, Any] | None, asking
                               untested="yes" if (analysis or {}).get("untested") or re.search(
                                   r"untested|as[\s\-]is|for parts", listing.get("title", ""), re.I) else "no", asking=ask_txt)
     url = settings.get("ollama_url").rstrip("/") + "/api/chat"
-    model = settings.get("ai_estimate_model")
-    try:
-        with httpx.Client(timeout=180, proxy=settings.get("ollama_proxy") or None) as c:
-            r = c.post(url, json={"model": model, "stream": False, "format": "json", "options": {"temperature": 0.2},
-                                  "messages": [{"role": "user", "content": prompt}]})
-            r.raise_for_status()
-            txt = r.json().get("message", {}).get("content", "")
-    except Exception:  # noqa: BLE001
-        return None
-    m = re.search(r"\{.*\}", txt, re.S)
-    if not m:
-        return None
-    try:
-        j = json.loads(m.group(0))
-        low, likely, high = float(j["low"]), float(j["likely"]), float(j["high"])
-    except (ValueError, KeyError, TypeError):
+    j = None
+    model = None
+    errors = []
+    for model, use_format in ((settings.get("ai_estimate_model"), False), (settings.get("ollama_model"), True)):
+        if not model:
+            continue
+        body = {"model": model, "stream": False, "options": {"temperature": 0.2},
+                "messages": [{"role": "user", "content": prompt}]}
+        if use_format:
+            body["format"] = "json"
+        else:
+            body["think"] = "low"
+        try:
+            with httpx.Client(timeout=240, proxy=settings.get("ollama_proxy") or None) as c:
+                r = c.post(url, json=body)
+                if r.status_code == 400 and "think" in body:
+                    body.pop("think")
+                    r = c.post(url, json=body)
+                r.raise_for_status()
+                txt = r.json().get("message", {}).get("content", "") or ""
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{model}: {e.__class__.__name__}")
+            continue
+        m = re.search(r"\{[^{}]*\}", txt, re.S)
+        if not m:
+            errors.append(f"{model}: no JSON")
+            continue
+        try:
+            j = json.loads(m.group(0))
+            low, likely, high = float(j["low"]), float(j["likely"]), float(j["high"])
+            break
+        except (ValueError, KeyError, TypeError):
+            errors.append(f"{model}: bad JSON")
+            j = None
+    if j is None:
+        db.ex("INSERT INTO audit_log(ts,actor,action,listing_id,detail) VALUES(?,?,?,?,?)",
+              (iso(utcnow()), "valuation", "ai_estimate_failed", listing.get("id"), "; ".join(errors)[:300]))
         return None
     if not (0 < low <= likely <= high) or high > 100000:
         return None
