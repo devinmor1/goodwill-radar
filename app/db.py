@@ -266,6 +266,12 @@ MIGRATIONS: list[str] = [
     DELETE FROM valuations WHERE evidence_type='none' OR evidence_type IS NULL;
     UPDATE economics SET computed_at=NULL;
     """,
+    # 5: eBay asking prices are now connected: re-value everything that only had an AI estimate
+    """
+    DELETE FROM valuations WHERE evidence_type IN ('ai_estimate','none') OR evidence_type IS NULL;
+    DELETE FROM comp_cache WHERE source='ebay_browse';
+    UPDATE economics SET computed_at=NULL;
+    """,
 ]
 
 
