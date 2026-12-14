@@ -272,6 +272,10 @@ MIGRATIONS: list[str] = [
     DELETE FROM comp_cache WHERE source='ebay_browse';
     UPDATE economics SET computed_at=NULL;
     """,
+    # 6: profit now runs on the most recent eBay sale (or the AI estimate when there is none): re-score everything
+    """
+    UPDATE economics SET computed_at=NULL;
+    """,
 ]
 
 

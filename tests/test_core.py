@@ -237,11 +237,12 @@ def test_ai_estimate_used_only_when_no_comps(monkeypatch):
     db.ex("INSERT INTO listings(id,title,current_price,minimum_bid,status,end_time,first_seen,last_seen) "
           "VALUES(5,'Fluke 87V multimeter',20,21,'open','2099-01-01T00:00:00Z','x','x')")
     v = valuation.value_listing(db.q1("SELECT * FROM listings WHERE id=5"), None)
-    assert v["evidence_type"] == "ai_estimate" and v["conservative_value"] == 102.0
+    # profit runs on the AI's likely price when there are no eBay sales
+    assert v["evidence_type"] == "ai_estimate" and v["conservative_value"] == 120.0 and v["value_basis"] == "ai_estimate"
     assert "ebay.com/sch" in v["sold_search_url"] and "LH_Sold=1" in v["sold_search_url"]
 
 
-def test_asking_comps_beat_ai_estimate(monkeypatch):
+def test_ai_estimate_beats_asking_comps(monkeypatch):
     monkeypatch.setattr(valuation, "ai_estimate", lambda l, a, asking: {
         "low": 1.0, "likely": 2.0, "high": 3.0, "confidence": "low", "reasoning": "x", "model": "m"})
     monkeypatch.setattr(valuation, "fetch_ebay_browse", lambda q: [
@@ -249,6 +250,25 @@ def test_asking_comps_beat_ai_estimate(monkeypatch):
     db.ex("INSERT INTO listings(id,title,current_price,minimum_bid,status,end_time,first_seen,last_seen) "
           "VALUES(6,'Fluke 87V multimeter',20,21,'open','2099-01-01T00:00:00Z','x','x')")
     v = valuation.value_listing(db.q1("SELECT * FROM listings WHERE id=6"), None)
-    assert v["evidence_type"] == "asking"
-    assert v["conservative_value"] == round(min(165 * 0.70, 150), 2)
-    assert v["ai_likely"] == 2.0  # still shown alongside
+    # the rule is: most recent eBay sale, else the AI estimate (asking prices are only a last resort)
+    assert v["value_basis"] == "ai_estimate" and v["conservative_value"] == 2.0
+    assert v["asking_n"] == 4
+
+
+def test_most_recent_sale_is_the_value(monkeypatch):
+    from datetime import date, timedelta
+    monkeypatch.setattr(valuation, "ai_estimate", lambda l, a, asking: {
+        "low": 50.0, "likely": 90.0, "high": 130.0, "confidence": "medium", "reasoning": "x", "model": "m"})
+    d = lambda n: (date.today() - timedelta(days=n)).isoformat()
+    sold = [{"title": "Fluke 87V multimeter", "price": p, "date": d(n), "evidence": "sold"}
+            for p, n in ((100, 20), (110, 15), (105, 9), (125, 2))]
+    monkeypatch.setattr(valuation, "fetch_ebay_marketplace_insights", lambda q: sold)
+    db.ex("INSERT INTO listings(id,title,current_price,minimum_bid,status,end_time,first_seen,last_seen) "
+          "VALUES(7,'Fluke 87V multimeter',20,21,'open','2099-01-01T00:00:00Z','x','x')")
+    v = valuation.value_listing(db.q1("SELECT * FROM listings WHERE id=7"), None)
+    assert v["value_basis"] == "recent_sold" and v["conservative_value"] == 125.0
+    e = economics.compute(db.q1("SELECT * FROM listings WHERE id=7"), v, None)
+    assert e["resale_value"] == 125.0 and e["value_basis"] == "recent_sold"
+    # an outlier last sale gives way to the AI estimate when that sits closer to the median
+    v2 = dict(v, most_recent_price=400.0, ai_likely=110.0)
+    assert economics.resale_basis(v2) == (110.0, "ai_estimate")

@@ -162,6 +162,7 @@ def card(r: dict[str, Any]) -> dict[str, Any]:
     elif r.get("evidence_type") == "ai_estimate":
         badges.append(("AI estimate", "muted"))
     why = db.jload(r.get("stage1_reasons"), []) or []
+    basis_value, basis = economics.resale_basis({**r, "median": r.get("comp_median")})
     return {
         "id": r["id"], "title": r["title"], "image_url": r.get("image_url"), "is_sample": bool(r.get("is_sample")),
         "identified": r.get("identified_product"), "ai_confidence": r.get("ai_confidence"),
@@ -170,7 +171,7 @@ def card(r: dict[str, Any]) -> dict[str, Any]:
         "shipping_price": r.get("shipping_price"), "pickup_only": bool(r.get("pickup_only")), "is_local": bool(r.get("is_local")),
         "acquisition_cost": r.get("acquisition_cost"), "most_recent_price": r.get("most_recent_price"),
         "most_recent_date": r.get("most_recent_date"), "comp_median": r.get("comp_median"), "comp_n": r.get("comp_n"),
-        "resale_value": r.get("conservative_value"), "evidence_type": r.get("evidence_type"),
+        "resale_value": basis_value, "value_basis": basis, "evidence_type": r.get("evidence_type"),
         "val_confidence": r.get("val_confidence"), "liquidity": r.get("liquidity"),
         "ai_likely": r.get("ai_likely"), "ai_low": r.get("ai_low"), "ai_high": r.get("ai_high"),
         "sold_search_url": r.get("sold_search_url"),
@@ -197,7 +198,7 @@ def _stale(r: dict[str, Any]) -> bool:
 # ------------------------------------------------------------------ feeds
 @app.get("/api/feed", dependencies=[Depends(require)])
 def feed(view: str = "resale", group: str = "", q: str = "", sort: str = "", limit: int = 80,
-         include_sample: int = 1) -> dict[str, Any]:
+         include_sample: int = 1, profile: str = "") -> dict[str, Any]:
     where = ["1=1"]
     args: list[Any] = []
     now = iso(utcnow())
@@ -206,7 +207,7 @@ def feed(view: str = "resale", group: str = "", q: str = "", sort: str = "", lim
         where.append("l.is_sample=0")
     if not show_hidden:
         where.append("COALESCE(u.dismissed,0)=0 AND COALESCE(u.archived,0)=0")
-    if view in ("resale", "personal", "today", "ending", "local", "bulk", "saved"):
+    if view in ("resale", "personal", "today", "ending", "local", "bulk", "saved", "search"):
         where.append("l.status='open' AND l.end_time > ?")
         args.append(now)
     order = "l.end_time ASC"
@@ -232,6 +233,11 @@ def feed(view: str = "resale", group: str = "", q: str = "", sort: str = "", lim
         order = "COALESCE(e.resale_score,0)+COALESCE(e.personal_score,0) DESC"
     elif view == "saved":
         where.append("(COALESCE(u.saved,0)=1 OR COALESCE(u.favorite,0)=1)")
+    elif view == "search":
+        order = "COALESCE(e.resale_score,0)+COALESCE(e.personal_score,0) DESC, l.end_time ASC"
+    if profile:
+        where.append("EXISTS(SELECT 1 FROM matches m WHERE m.listing_id=l.id AND m.profile_id=?)")
+        args.append(profile)
     elif view == "history":
         where.append("l.status='ended' AND EXISTS(SELECT 1 FROM matches m WHERE m.listing_id=l.id)")
         order = "l.end_time DESC"
@@ -251,6 +257,9 @@ def feed(view: str = "resale", group: str = "", q: str = "", sort: str = "", lim
              "newest": "l.first_seen DESC", "price": "l.current_price ASC"}
     if sort in sorts:
         order = sorts[sort]
+    # local pickup always comes first, whatever the sort (history-style views keep their own order)
+    if view not in ("history", "purchases", "dismissed"):
+        order = "COALESCE(l.pickup_only,0) DESC, " + order
     sql = FEED_SQL + " WHERE " + " AND ".join(where) + f" ORDER BY {order} LIMIT ?"
     rows = db.q(sql, args + [min(limit, 300)])
     return {"view": view, "items": [card(r) for r in rows], "meta": meta()}
@@ -534,9 +543,77 @@ async def seller_url(request: Request) -> dict[str, Any]:
     return {"ok": True, "san_diego_seller_ids": ids}
 
 
+# ------------------------------------------------------------------ store-wide search + saved searches
+def _search_id(text: str) -> str:
+    import re as _re
+    return "saved-" + (_re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40] or "search")
+
+
+def _search_rows() -> list[dict[str, Any]]:
+    out = []
+    for s in profiles.saved_searches():
+        n = db.q1("""SELECT COUNT(DISTINCT m.listing_id) c FROM matches m JOIN listings l ON l.id=m.listing_id
+                     WHERE m.profile_id=? AND l.status='open' AND l.end_time > ?""", (s["id"], iso(utcnow())))
+        out.append({**s, "open_items": (n or {}).get("c", 0)})
+    return out
+
+
+@app.get("/api/searches", dependencies=[Depends(require)])
+def list_searches() -> dict[str, Any]:
+    return {"searches": _search_rows(), "cadences": list(profiles.CADENCES), "live": bool(settings.get("live_collection_enabled"))}
+
+
+@app.post("/api/searches", dependencies=[Depends(require)])
+async def run_search(request: Request) -> dict[str, Any]:
+    """Search the whole ShopGoodwill store for some words. The search is queued as one request (same spacing and
+    budgets as every other search) and kept in the list, so it can be set to repeat."""
+    b = await request.json()
+    text = " ".join(str(b.get("text", "")).split())[:80]
+    if len(text) < 2:
+        raise HTTPException(400, "Type what to search for")
+    cadence = b.get("cadence") or None
+    if cadence and cadence not in profiles.CADENCES:
+        raise HTTPException(400, "bad schedule")
+    sid = _search_id(text)
+    rows = profiles.saved_searches()
+    cur = next((s for s in rows if s["id"] == sid), None)
+    if cur:
+        if cadence:
+            cur["cadence"] = cadence
+        cur["last_run"] = iso(utcnow())
+    else:
+        cur = {"id": sid, "text": text, "cadence": cadence or "none", "created": iso(utcnow()), "last_run": iso(utcnow())}
+        rows.append(cur)
+    settings.put("x_saved_searches", rows)
+    queued = collector.enqueue("search", {"searchText": text}, priority=-1, profile_id=sid)
+    return {"ok": True, "search": cur, "queued": queued, "live": bool(settings.get("live_collection_enabled")),
+            "spacing_seconds": int(settings.get("request_spacing_seconds"))}
+
+
+@app.put("/api/searches/{sid}", dependencies=[Depends(require)])
+async def update_search(sid: str, request: Request) -> dict[str, Any]:
+    b = await request.json()
+    rows = profiles.saved_searches()
+    cur = next((s for s in rows if s["id"] == sid), None)
+    if not cur:
+        raise HTTPException(404, "no such search")
+    if b.get("cadence") not in profiles.CADENCES:
+        raise HTTPException(400, "bad schedule")
+    cur["cadence"] = b["cadence"]
+    settings.put("x_saved_searches", rows)
+    return {"ok": True, "search": cur}
+
+
+@app.delete("/api/searches/{sid}", dependencies=[Depends(require)])
+def delete_search(sid: str) -> dict[str, Any]:
+    rows = [s for s in profiles.saved_searches() if s["id"] != sid]
+    settings.put("x_saved_searches", rows)
+    return {"ok": True}
+
+
 @app.get("/api/profiles", dependencies=[Depends(require)])
 def get_profiles() -> dict[str, Any]:
-    ps = profiles.profiles()
+    ps = [p for p in profiles.profiles() if p.get("kind") != "saved"]
     total = sum(len(p.get("searches", [])) for p in ps)
     return {"profiles": ps, "requests_per_full_pass": total,
             "is_default": not isinstance(settings.get("x_profiles"), list)}
@@ -558,6 +635,7 @@ async def put_profiles(request: Request) -> dict[str, Any]:
                 _re.compile(pat)
             except _re.error as e:
                 raise HTTPException(400, f"bad pattern in {p['id']}: {pat} ({e})") from e
+    ps = [p for p in ps if p.get("kind") != "saved"]
     settings.put("x_profiles", ps)
     profiles._rx.cache_clear()
     # reclassify open listings with the new rules
