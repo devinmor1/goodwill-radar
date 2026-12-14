@@ -73,3 +73,31 @@ def test_profiles_validation():
     c.post("/api/login", json={"password": "pw-test"})
     bad = c.put("/api/profiles", json={"profiles": [{"id": "x", "feed": "resale", "match": ["("]}]})
     assert bad.status_code == 400
+
+
+def test_store_search_saves_and_repeats():
+    from app import profiles
+    c = client()
+    c.post("/api/login", json={"password": "pw-test"})
+    r = c.post("/api/searches", json={"text": "technics sl-1200"}).json()
+    sid = r["search"]["id"]
+    assert r["queued"] is True and r["search"]["cadence"] == "none"
+    # searched once: not part of the scheduled scans yet
+    assert not any(p["profile_id"] == sid for p in profiles.search_plan("daily"))
+    assert c.put(f"/api/searches/{sid}", json={"cadence": "daily"}).json()["ok"]
+    assert any(p["profile_id"] == sid for p in profiles.search_plan("daily"))
+    assert not any(p["profile_id"] == sid for p in profiles.search_plan("every_scan"))
+    # saved searches never leak into the editable profile list
+    assert all(p.get("kind") != "saved" for p in c.get("/api/profiles").json()["profiles"])
+    assert c.get("/api/feed?view=search&profile=" + sid).status_code == 200
+    assert c.delete(f"/api/searches/{sid}").json()["ok"]
+    assert c.get("/api/searches").json()["searches"] == []
+
+
+def test_local_pickup_comes_first():
+    c = client()
+    c.post("/api/login", json={"password": "pw-test"})
+    for view in ("resale", "personal", "today"):
+        items = c.get(f"/api/feed?view={view}&sort=profit").json()["items"]
+        flags = [i["pickup_only"] for i in items]
+        assert flags == sorted(flags, reverse=True)

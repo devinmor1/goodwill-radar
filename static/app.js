@@ -34,6 +34,7 @@ const ICON = {
   refresh: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>`,
 };
 const MENU = [
+  ["search", "Search the store", "Search all of ShopGoodwill, save searches, set them to repeat", "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3"],
   ["today", "Today's discoveries", "Everything relevant found in the last 24 hours", "M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"],
   ["bulk", "Local bulk lots", "San Diego pickup lots and collections", "M3 7l9-4 9 4-9 4-9-4zM3 12l9 4 9-4M3 17l9 4 9-4"],
   ["saved", "Saved items", "Your saved and favorited auctions", "M6 3h12v18l-6-4-6 4z"],
@@ -74,6 +75,7 @@ async function route() {
     if (view === "item") return await renderItem(arg);
     if (view === "more") return renderMore();
     if (view === "bids") return await renderBids();
+    if (view === "search") return await renderSearch(arg);
     if (view === "digest") return await renderDigest(arg);
     if (view === "stats") return await renderStats();
     if (view === "settings") return await renderSettings();
@@ -168,9 +170,8 @@ function cardHTML(i, view) {
   const net = i.net_profit;
   const netCls = net === null || net === undefined ? "dim" : net >= 0 ? "pos" : "neg";
   const maxBid = personalOnly ? i.personal_max_bid : i.max_bid;
-  const evTag = { sold: "sold", asking: "est.", ai_estimate: "AI est." }[i.evidence_type] || "";
-  const comp = i.resale_value ? money(i.resale_value) : (i.ai_likely ? money(i.ai_likely) : "—");
-  const valLabel = i.evidence_type === "sold" ? "Resale" : i.evidence_type ? "Resale " + evTag : "Resale";
+  const comp = i.resale_value ? money(i.resale_value) : "—";
+  const valLabel = { recent_sold: "Last sold", ai_estimate: "AI est.", asking: "Est. (asks)" }[i.value_basis] || "Resale";
   const m4 = personalOnly
     ? [["Bid", money(i.current_price, 2)], [valLabel, comp], ["Pay up to", maxBid !== null && maxBid !== undefined ? money(maxBid) : "—"], ["All-in", money(i.acquisition_cost)]]
     : [["Bid", money(i.current_price, 2)], [valLabel, comp], ["Max bid", maxBid !== null && maxBid !== undefined ? money(maxBid) : "—"], ["Net", net === null || net === undefined ? "—" : money(net)]];
@@ -204,8 +205,8 @@ async function renderItem(id) {
   const e = i.economics || {}, v = i.valuation || {}, a = i.analysis || {};
   const personalOnly = i.feeds.includes("personal") && !i.feeds.includes("resale");
   const maxBid = personalOnly ? e.personal_max_bid : i.max_bid;
-  const recent = v.most_recent_price ? `${money(v.most_recent_price)}` : v.conservative_value ? money(v.conservative_value) : "—";
-  const recentLabel = v.most_recent_price ? "Most recent sold" : v.evidence_type === "asking" ? "Est. resale (from asks)" : v.evidence_type === "ai_estimate" ? "AI resale estimate" : "Most recent sold";
+  const recent = i.resale_value ? money(i.resale_value) : "—";
+  const recentLabel = { recent_sold: "Most recent sold", ai_estimate: "AI resale estimate", asking: "Est. resale (from asks)" }[i.value_basis] || "Resale value";
   const evidenceNote = v.evidence_type === "sold" ? `${v.n} verified sale${v.n === 1 ? "" : "s"}${v.window_days ? `, last ${v.window_days} days` : ""}`
     : v.evidence_type === "asking" ? `${v.n || ""} eBay asks, median ${money(v.median)}` : v.evidence_type === "ai_estimate" ? `range ${money(v.ai_low)} to ${money(v.ai_high)}` : "no comps yet";
   const comps = (v.comps || []).slice().sort((x, y) => (y.date || "").localeCompare(x.date || ""));
@@ -217,7 +218,7 @@ async function renderItem(id) {
     <div class="badges">${i.badges.map(([t, c]) => `<span class="b ${c}">${esc(t)}</span>`).join("")}</div>
     <div class="bigstats num">
       <div class="stat"><div class="k">Current bid</div><div class="v">${money(i.current_price, 2)}</div><div class="s">${i.num_bids} bid${i.num_bids === 1 ? "" : "s"} · next min ${money(i.minimum_bid, 2)}</div></div>
-      <div class="stat"><div class="k">${recentLabel}</div><div class="v">${recent}</div><div class="s">${v.most_recent_date ? esc(v.most_recent_date) : esc(evidenceNote)}</div></div>
+      <div class="stat"><div class="k">${recentLabel}</div><div class="v">${recent}</div><div class="s">${i.value_basis === "recent_sold" && v.most_recent_date ? esc(v.most_recent_date) + (v.n > 1 ? ` · ${v.n} sales, median ${money(v.median)}` : "") : esc(evidenceNote)}</div></div>
       <div class="stat ${!personalOnly && i.net_profit > 0 ? "hl" : ""}"><div class="k">${personalOnly ? "Typical price" : "Est. net profit"}</div>
         <div class="v ${personalOnly ? "" : (i.net_profit > 0 ? "pos" : i.net_profit < 0 ? "neg" : "")}">${personalOnly ? money(v.median) : money(i.net_profit)}</div>
         <div class="s">${personalOnly ? "median of sales" : `ROI ${pct(i.roi)} · resale ${money(i.resale_value)}`}</div></div>
@@ -269,7 +270,7 @@ async function renderItem(id) {
         <div class="v num">${money(v.ai_likely)} <span class="note">(${money(v.ai_low)} to ${money(v.ai_high)})</span></div>
         <div class="s">${esc(v.ai_note || "")}</div></div>` : ""}
       ${v.n ? `<div class="kv num"><div class="k">Median</div><div>${money(v.median)}</div><div class="k">Average</div><div>${money(v.mean)}</div>
-        <div class="k">Range</div><div>${money(v.low)} to ${money(v.high)}</div><div class="k">Conservative</div><div><b>${money(v.conservative_value)}</b></div>
+        <div class="k">Range</div><div>${money(v.low)} to ${money(v.high)}</div><div class="k">Value used</div><div><b>${money(i.resale_value)}</b> <span class="note">${esc({ recent_sold: "most recent sale", ai_estimate: "AI estimate", asking: "from asking prices" }[i.value_basis] || "")}</span></div>
         ${v.as_is_value ? `<div class="k">As-is (untested)</div><div>${money(v.as_is_value)}</div>` : ""}<div class="k">Liquidity</div><div>${esc(v.liquidity || "")}</div></div>` : ""}
       ${comps.length ? `<table class="comps num" style="margin-top:12px"><tr><th>Price</th><th>Date</th><th>Comparable</th></tr>${comps.slice(0, 15).map(c =>
         `<tr><td class="p">${money(c.price, 2)}${c.evidence === "asking" ? " <span class='b warn'>asking</span>" : ""}</td><td>${esc(c.date || "—")}</td>
@@ -338,6 +339,41 @@ function renderMore() {
     `<a href="#/${k}"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg></span><span>${esc(t)}<small>${esc(s)}</small></span><span class="chev">›</span></a>`).join("")}
     </section><div class="actions"><button class="btn sm" id="logout">Log out</button></div></main>`;
   document.getElementById("logout").onclick = async () => { await api("/api/logout", { method: "POST" }); renderLogin(); };
+}
+
+// ---------------------------------------------------------------- store search + saved searches
+const CAD_LABEL = { none: "Just once", daily: "Every day", twice_daily: "Twice a day", every_scan: "Every scan (4x a day)" };
+async function renderSearch(sid) {
+  const d = await api("/api/searches");
+  const cur = sid ? d.searches.find(s => s.id === sid) : null;
+  const box = `<div class="searchbox"><input id="sq" placeholder="Search all of ShopGoodwill" value="${esc(cur ? cur.text : "")}" enterkeyhint="search">
+    <button class="btn sm primary" id="sgo">Search</button></div>`;
+  const cadSel = (s) => `<select class="inp sm" style="width:auto;flex:0 0 auto;max-width:44%;padding:8px 10px" data-cad="${esc(s.id)}">${d.cadences.map(c => `<option value="${c}" ${s.cadence === c ? "selected" : ""}>${CAD_LABEL[c]}</option>`).join("")}</select>`;
+  const list = d.searches.length ? `<section class="panel"><h3>Your searches</h3>${d.searches.slice().reverse().map(s => `
+      <div class="bidrow" style="align-items:center;gap:8px"><a href="#/search/${esc(s.id)}" style="flex:1 1 0;min-width:0;font-weight:650;text-decoration:none;color:inherit;overflow:hidden;text-overflow:ellipsis">${esc(s.text)}
+        <div class="note">${s.open_items} open item${s.open_items === 1 ? "" : "s"}</div></a>
+        ${cadSel(s)}<button class="btn sm danger" data-del="${esc(s.id)}">✕</button></div>`).join("")}
+      <div class="note" style="margin-top:8px">Repeating searches run with your scheduled scans. Each one is a single request, spaced out like the rest.</div></section>` : "";
+  $app.innerHTML = header(cur ? cur.text : "Search the store", cur ? (CAD_LABEL[cur.cadence] || "") : "All of ShopGoodwill, not just San Diego", box) +
+    `<div id="banners">${banners()}</div><main>${d.live ? "" : `<div class="note" style="margin:10px 0;color:var(--warn)">Live collection is off, so searches wait until you turn it on in Settings.</div>`}<div id="sres"></div>${list}</main>`;
+  const go = async () => {
+    const text = document.getElementById("sq").value.trim(); if (!text) return;
+    try { const r = await api("/api/searches", { method: "POST", body: { text } });
+      toast(r.queued ? "Searching. Results show up in a minute or two." : "Already searching for that.");
+      location.hash = "#/search/" + r.search.id; } catch (e) { toast(e.message); } };
+  document.getElementById("sgo").onclick = go;
+  document.getElementById("sq").onkeydown = e => { if (e.key === "Enter") go(); };
+  $app.querySelectorAll("[data-cad]").forEach(el => el.onchange = async () => { await api("/api/searches/" + encodeURIComponent(el.dataset.cad), { method: "PUT", body: { cadence: el.value } }); toast(el.value === "none" ? "Won't repeat" : "Saved: " + CAD_LABEL[el.value]); });
+  $app.querySelectorAll("[data-del]").forEach(el => el.onclick = async () => { await api("/api/searches/" + encodeURIComponent(el.dataset.del), { method: "DELETE" }); toast("Removed"); location.hash = "#/search"; renderSearch(); });
+  if (cur) {
+    const res = await api("/api/feed?" + new URLSearchParams({ view: "search", profile: cur.id, limit: 120 }));
+    const save = cur.cadence === "none" ? `<div class="actions"><button class="btn good sm" id="ssave">Save &amp; repeat every day</button></div>` : "";
+    document.getElementById("sres").innerHTML = save + (res.items.length ? `<div class="feed">${res.items.map(i => cardHTML(i, "search")).join("")}</div>`
+      : `<div class="empty"><h3>Searching…</h3>Results show up after the next request goes out. Pull to refresh in a minute.</div>`);
+    const sv = document.getElementById("ssave");
+    if (sv) sv.onclick = async () => { await api("/api/searches/" + encodeURIComponent(cur.id), { method: "PUT", body: { cadence: "daily" } }); toast("Saved: every day"); renderSearch(cur.id); };
+    $app.querySelectorAll(".card").forEach(c => c.onclick = () => location.hash = "#/item/" + c.dataset.id);
+  }
 }
 
 // ---------------------------------------------------------------- bids

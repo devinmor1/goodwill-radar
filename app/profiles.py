@@ -267,9 +267,25 @@ DEFAULT_PROFILES: list[dict[str, Any]] = [
 ]
 
 
+CADENCES = ("none", "daily", "twice_daily", "every_scan")
+
+
+def saved_searches() -> list[dict[str, Any]]:
+    """Searches typed into the app's store-wide search box. cadence 'none' = searched once, not repeated."""
+    v = settings.get("x_saved_searches")
+    return v if isinstance(v, list) else []
+
+
+def _saved_profile(s: dict[str, Any]) -> dict[str, Any]:
+    return {"id": s["id"], "name": s["text"], "feed": "both", "priority": 4, "group": "saved", "kind": "saved",
+            "searches": [s["text"]], "cadence": s.get("cadence", "none"), "enabled": True, "match": [], "exclude": [],
+            "notes": "Your saved search"}
+
+
 def profiles() -> list[dict[str, Any]]:
     override = settings.get("x_profiles")
-    return override if isinstance(override, list) and override else DEFAULT_PROFILES
+    base = override if isinstance(override, list) and override else DEFAULT_PROFILES
+    return list(base) + [_saved_profile(s) for s in saved_searches()]
 
 
 def by_id(pid: str) -> dict[str, Any] | None:
@@ -338,6 +354,8 @@ def search_plan(kind: str) -> list[dict[str, Any]]:
     plan = []
     for p in profiles():
         if p.get("kind") in ("classifier", "local_scan", "sweep") or not p.get("enabled", True):
+            continue
+        if p.get("cadence") == "none":
             continue
         cad = order.get(p.get("cadence", "every_scan"), 0)
         if cad <= level:

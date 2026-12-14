@@ -34,6 +34,29 @@ def is_bulk(listing: dict[str, Any]) -> bool:
                           listing.get("title", ""), re.I))
 
 
+BASIS_LABEL = {"recent_sold": "Resale value (most recent eBay sale)", "ai_estimate": "Resale value (AI estimate)",
+               "asking": "Resale value (from eBay asking prices)"}
+
+
+def resale_basis(valuation: dict[str, Any] | None) -> tuple[float | None, str | None]:
+    """Most recent eBay sold price, else the AI estimate (see valuation.choose_value_basis).
+
+    Worked out from the stored valuation row too, so listings valued before this rule get fixed
+    the next time their profit is recalculated, with no new lookups."""
+    v = valuation or {}
+    recent, likely, med = v.get("most_recent_price"), v.get("ai_likely"), v.get("median")
+    if v.get("evidence_type") == "sold" and recent:
+        outlier = bool(med) and abs(recent - med) > 0.4 * med
+        if outlier and likely and abs(likely - med) < abs(recent - med):
+            return float(likely), "ai_estimate"
+        return float(recent), "recent_sold"
+    if likely:
+        return float(likely), "ai_estimate"
+    if v.get("conservative_value"):
+        return float(v["conservative_value"]), "asking" if v.get("evidence_type") == "asking" else v.get("evidence_type")
+    return None, None
+
+
 def compute(listing: dict[str, Any], valuation: dict[str, Any] | None, analysis: dict[str, Any] | None,
             bid: float | None = None) -> dict[str, Any]:
     s = settings.all_settings()
@@ -46,8 +69,8 @@ def compute(listing: dict[str, Any], valuation: dict[str, Any] | None, analysis:
     minimum = float(listing.get("minimum_bid") or current)
     bid_basis = float(bid) if bid is not None else max(current, minimum)
 
-    resale = (valuation or {}).get("conservative_value")
-    resale_untested_basis = (valuation or {}).get("as_is_value") if untested else None
+    resale, basis = resale_basis(valuation)
+    resale_untested_basis = round(resale * 0.55, 2) if (untested and resale) else None
     lines: list[dict[str, Any]] = []
 
     # ---- acquisition
@@ -75,7 +98,7 @@ def compute(listing: dict[str, Any], valuation: dict[str, Any] | None, analysis:
 
     result: dict[str, Any] = {"bid_basis": round(bid_basis, 2), "size": size, "bulk": bulk, "untested": untested,
                               "pickup": pickup, "channel": "local (FB Marketplace / OfferUp)" if local_sale else "eBay",
-                              "ship_note": ship_note}
+                              "ship_note": ship_note, "value_basis": basis}
     if not resale:
         acq = acquisition(bid_basis)
         result.update({"acquisition_cost": round(acq, 2), "net_profit": None, "roi": None, "max_bid": None,
@@ -127,7 +150,7 @@ def compute(listing: dict[str, Any], valuation: dict[str, Any] | None, analysis:
         as_is_sell = as_is_eff * fee_rate + fixed_fee + outbound + packaging + disposal
         result["as_is_net_profit"] = round(as_is_eff - as_is_sell - acq, 2)
     result["lines"] = [
-        {"label": "Conservative resale value", "amount": round(value, 2)},
+        {"label": BASIS_LABEL.get(basis, "Resale value"), "amount": round(value, 2)},
         *([{"label": f"Bulk lot: {int(s['bulk_unsold_fraction']*100)}% assumed not to sell", "amount": -round(unsold_haircut, 2)}] if bulk else []),
         {"label": f"Selling fees ({result['channel']})", "amount": -round(fees, 2)},
         {"label": "Outbound shipping", "amount": -round(outbound, 2)},

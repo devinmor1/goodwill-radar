@@ -69,19 +69,28 @@ def ollama_status() -> dict[str, Any]:
 
 def _ollama(image_b64: str, prompt: str) -> tuple[dict[str, Any] | None, str]:
     url = settings.get("ollama_url").rstrip("/") + "/api/chat"
-    model = settings.get("ollama_model")
     proxy = settings.get("ollama_proxy") or None
-    payload = {"model": model, "stream": False, "format": "json", "options": {"temperature": 0.1},
-               "messages": [{"role": "user", "content": prompt, "images": [image_b64]}]}
+    models = [settings.get("ollama_model")]
+    fb = settings.get("ollama_fallback_model")
+    if fb and fb not in models:
+        models.append(fb)
+    last: Exception | None = None
     with httpx.Client(timeout=180, proxy=proxy) as c:
-        r = c.post(url, json=payload)
-        r.raise_for_status()
-        txt = r.json().get("message", {}).get("content", "")
-    return _parse_json(txt), f"ollama:{model}"
+        for model in models:
+            payload = {"model": model, "stream": False, "format": "json", "options": {"temperature": 0.1},
+                       "messages": [{"role": "user", "content": prompt, "images": [image_b64]}]}
+            r = c.post(url, json=payload)
+            if r.status_code == 404:          # that model isn't pulled on the desktop: try the next one
+                last = httpx.HTTPStatusError("model not found", request=r.request, response=r)
+                continue
+            r.raise_for_status()
+            txt = r.json().get("message", {}).get("content", "")
+            return _parse_json(txt), f"ollama:{model}"
+    raise last or RuntimeError("no local model")
 
 
 def _external(image_b64: str, prompt: str) -> tuple[dict[str, Any] | None, str]:
-    key = settings.secret("EXTERNAL_AI_API_KEY")
+    key = settings.secret("EXTERNAL_AI_API_KEY") or settings.secret("GEMINI_API_KEY")
     model = settings.get("external_ai_model")
     if not (settings.get("external_ai_enabled") and key and model):
         raise RuntimeError("external AI not configured")
@@ -111,9 +120,15 @@ def analyze_image(listing: dict[str, Any], image_path: str, escalate: bool = Fal
             result, used = _ollama(b64, prompt)
         except Exception as e:  # noqa: BLE001
             err = f"local model unavailable: {e.__class__.__name__}"
-    if result is None and (escalate or settings.get("external_ai_enabled")):
+    unsure = result is not None and (
+        float(result.get("confidence") or 0) < float(settings.get("vision_second_opinion_below"))
+        or str(result.get("identified_product") or "unknown").strip().lower() in ("", "unknown"))
+    if (result is None or unsure or escalate) and (escalate or settings.get("external_ai_enabled")):
         try:
-            result, used = _external(b64, prompt)
+            second, used2 = _external(b64, prompt)
+            # keep the more confident read
+            if second and (result is None or float(second.get("confidence") or 0) >= float(result.get("confidence") or 0)):
+                result, used = second, used2 + (" (second opinion)" if unsure and not escalate else "")
         except Exception as e:  # noqa: BLE001
             err = (err + "; " if err else "") + f"external: {str(e)[:80]}"
     if result is None:

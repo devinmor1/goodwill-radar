@@ -31,11 +31,15 @@ DEFAULTS: dict[str, Any] = {
     # ---- AI ----
     "vision_enabled": True,
     "ollama_url": os.environ.get("OLLAMA_URL", "http://100.102.179.108:11434"),
-    "ollama_model": os.environ.get("OLLAMA_MODEL", "qwen2.5vl:7b"),
+    "ollama_model": os.environ.get("OLLAMA_MODEL", "qwen3-vl:8b"),       # sharper reader of labels / model numbers
+    "ollama_fallback_model": "qwen2.5vl:7b",                              # used if the new one isn't pulled yet
     "ollama_proxy": os.environ.get("TAILNET_PROXY", ""),  # e.g. http://127.0.0.1:1055 (Tailscale userspace)
-    "external_ai_enabled": False,
-    "external_ai_base_url": "https://openrouter.ai/api/v1",
-    "external_ai_model": "",
+    # second opinion: on when a Gemini (or other OpenAI-compatible) key is in the environment
+    "external_ai_enabled": bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("EXTERNAL_AI_API_KEY")),
+    "external_ai_base_url": ("https://generativelanguage.googleapis.com/v1beta/openai" if os.environ.get("GEMINI_API_KEY")
+                             else "https://openrouter.ai/api/v1"),
+    "external_ai_model": "gemini-2.5-flash" if os.environ.get("GEMINI_API_KEY") else "",
+    "vision_second_opinion_below": 0.6,      # local confidence under this (or "unknown") asks the external model too
     "external_ai_monthly_budget_usd": 5.0,
     "stage2_min_score": 0.45,
     # ---- valuation ----

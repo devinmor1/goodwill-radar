@@ -418,6 +418,47 @@ def _d(s: Any) -> date | None:
         return None
 
 
+def choose_value_basis(summary: dict[str, Any], ai: dict[str, Any] | None, untested: bool) -> None:
+    """The resale value the profit math runs on: the most recent eBay sold price, or the AI estimate.
+
+    1. Real eBay sales exist: use the most recent sale. If that one sale is an outlier (more than 40% off the
+       median of the other sales) and there is an AI estimate, use whichever of the two sits closer to the median.
+    2. No sales but an AI estimate: use the AI's likely price.
+    3. Neither: keep the asking-price fallback (or nothing).
+    The stored value lands in conservative_value, which economics.compute already reads."""
+    recent = _f(summary.get("most_recent_price"))
+    likely = _f(ai.get("likely")) if ai else None
+    med = _f(summary.get("median"))
+    basis, value = None, None
+    if summary.get("evidence_type") == "sold" and recent:
+        basis, value = "recent_sold", recent
+        if summary.get("most_recent_outlier") and likely and med and abs(likely - med) < abs(recent - med):
+            basis, value = "ai_estimate", likely
+    elif likely:
+        basis, value = "ai_estimate", likely
+        if summary.get("evidence_type") in ("none", "asking", None):
+            summary.update({"evidence_type": "ai_estimate", "median": likely, "low": ai.get("low"), "high": ai.get("high"),
+                            "confidence": summary.get("confidence") if summary.get("evidence_type") == "asking" else "low",
+                            "liquidity": summary.get("liquidity") or "unknown"})
+    if value is None:
+        if summary.get("conservative_value"):
+            summary["value_basis"] = "asking"
+        return
+    summary["value_basis"] = basis
+    summary["conservative_value"] = round(value, 2)
+    if basis == "recent_sold":
+        when = f" on {summary['most_recent_date']}" if summary.get("most_recent_date") else ""
+        summary["method_note"] = (f"Value = most recent eBay sale, ${value:.2f}{when}. "
+                                  f"{summary.get('n', 0)} verified sales, median ${med or 0:.0f}.")
+    else:
+        why = (" The most recent sale looked like an outlier, so the AI estimate is used." if summary.get("evidence_type") == "sold"
+               else " No eBay sales found.")
+        summary["method_note"] = (f"Value = AI estimate, ${value:.2f} (range ${ai.get('low', 0):.0f} to ${ai.get('high', 0):.0f})."
+                                  + why + " Tap 'eBay sold' to confirm.")
+    if untested:
+        summary["as_is_value"] = round(value * 0.55, 2)
+
+
 # ---------------------------------------------------------------- entry point
 def value_listing(listing: dict[str, Any], analysis: dict[str, Any] | None, *, allow_paid: bool = True,
                   is_vinyl: bool = False) -> dict[str, Any]:
@@ -481,6 +522,7 @@ def value_listing(listing: dict[str, Any], analysis: dict[str, Any] | None, *, a
                                            f"of likely. Tap 'eBay sold' to confirm."})
             if untested:
                 summary["as_is_value"] = round(v * 0.55, 2)
+    choose_value_basis(summary, ai, untested)
     summary.update({"query": query, "source": "+".join(sources + (["ai"] if ai else [])) or "none", "comps": comps[:40],
                     "sold_search_url": ebay_sold_url(query)})
     return summary
